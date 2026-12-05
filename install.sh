@@ -208,14 +208,13 @@ Check back shortly, or open an issue: https://github.com/${REPO}/issues"
 install_linux() {
     need curl
 
-    # Preference order, and why. The AppImage is one self-contained file that
-    # needs no package manager and no root, so it is tried first. But its build
-    # depends on tooling downloaded at bundle time, which does fail — a 503 from
-    # a raw.githubusercontent.com URL is enough to produce a release with a .deb
-    # and an .rpm and no AppImage. Falling back to unpacking one of those into
-    # $HOME keeps the install working and still never asks for a password.
-    # The .deb first: unpacked, it runs without FUSE, which an AppImage needs.
-    for suffix in ".deb" ".AppImage" ".rpm"; do
+    # Prefer the AppImage because the signed in-app updater can replace that
+    # exact user-owned file without root or reinstalling a system package. The
+    # release gate requires it. If a historical or incomplete release has no
+    # AppImage, unpacking a .deb/.rpm into $HOME keeps the initial install
+    # available; those package-based fallbacks may need a package-manager
+    # privilege prompt for later in-app updates.
+    for suffix in ".AppImage" ".deb" ".rpm"; do
         if resolve_release_quietly "${suffix}"; then
             LINUX_KIND="${suffix}"
             break
@@ -240,6 +239,7 @@ install_linux() {
         .rpm)      install_linux_rpm "${tmp}" ;;
     esac
 
+    install_linux_app_launcher
     install_launcher
     install_desktop_entry
 }
@@ -254,6 +254,31 @@ install_linux_appimage() {
     mv -f "${tmp}/neurax.AppImage" "${APP_DIR}/neurax-desktop"
     ln -sf "${APP_DIR}/neurax-desktop" "${BIN_DIR}/neurax-desktop"
     check_fuse
+}
+
+# The menu and the `neurax` command both go through this user-owned launcher.
+# When FUSE is unavailable, AppImage's supported extract-and-run mode keeps the
+# application launchable while preserving the original AppImage path for its
+# signed updater. On systems with FUSE, normal mounting avoids extraction cost.
+install_linux_app_launcher() {
+    cat > "${APP_DIR}/launch" <<LAUNCHER
+#!/bin/sh
+app="${APP_DIR}/neurax-desktop"
+if command -v fusermount >/dev/null 2>&1 || command -v fusermount3 >/dev/null 2>&1; then
+    exec "\$app" "\$@"
+fi
+APPIMAGE_EXTRACT_AND_RUN=1 exec "\$app" "\$@"
+LAUNCHER
+    chmod +x "${APP_DIR}/launch"
+
+    # Keep the public CLI name as a wrapper too; a symlink would bypass the
+    # no-FUSE fallback above when users run `neurax-desktop` directly.
+    rm -f "${BIN_DIR}/neurax-desktop"
+    cat > "${BIN_DIR}/neurax-desktop" <<LAUNCHER
+#!/bin/sh
+exec "${APP_DIR}/launch" "\$@"
+LAUNCHER
+    chmod +x "${BIN_DIR}/neurax-desktop"
 }
 
 # Unpack the package rather than installing it.
@@ -317,10 +342,7 @@ place_unpacked() {
 # obscure, so say it plainly up front.
 check_fuse() {
     if ! command -v fusermount >/dev/null 2>&1 && ! command -v fusermount3 >/dev/null 2>&1; then
-        warn "FUSE was not found. AppImages need it to run."
-        note "Debian/Ubuntu:  sudo apt install libfuse2"
-        note "Fedora:         sudo dnf install fuse"
-        note "Or run it unpacked:  ${APP_DIR}/neurax-desktop --appimage-extract-and-run"
+        warn "FUSE was not found; the NEURAX launcher will use AppImage extract-and-run. Startup may take longer."
     fi
 }
 
@@ -332,8 +354,8 @@ install_desktop_entry() {
 Type=Application
 Name=NEURAX
 Comment=Studio for designing and training AI models
-Exec=${APP_DIR}/neurax-desktop
-TryExec=${APP_DIR}/neurax-desktop
+Exec=${APP_DIR}/launch
+TryExec=${APP_DIR}/launch
 Icon=neurax
 Terminal=false
 Categories=Development;Science;
@@ -457,7 +479,7 @@ install_launcher() {
     cat > "${BIN_DIR}/neurax" <<LAUNCHER
 #!/bin/sh
 # Opens NEURAX on its own and returns the terminal (installed by install.sh).
-app="${BIN_DIR}/neurax-desktop"
+    app="${APP_DIR}/launch"
 if command -v setsid >/dev/null 2>&1; then
     setsid "\$app" "\$@" >/dev/null 2>&1 < /dev/null &
 else
