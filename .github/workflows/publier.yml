@@ -1,0 +1,28 @@
+# Lives in NEURAX-canvas/neurax-releases as .github/workflows/publier.yml.
+#
+# The public repository fetches a release the source repository has built and published, and writes
+# it here with its own automatic token: there is no personal token to create, copy or renew. The
+# steps and their checks are the source repository's publish-release.yml. This only works while the
+# source repository is public.
+name: Publier une version
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version à publier, par exemple v1.6.0
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publier:
+    uses: NEURAX-canvas/NEURAX/.github/workflows/publish-release.yml@main
+    with:
+      tag: ${{ inputs.tag }}
+      source: NEURAX-canvas/NEURAX
+    secrets:
+      RELEASE: ${{ secrets.GITHUB_TOKEN }}
